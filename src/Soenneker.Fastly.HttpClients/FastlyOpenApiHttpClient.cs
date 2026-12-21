@@ -16,9 +16,14 @@ public sealed class FastlyOpenApiHttpClient : IFastlyOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(FastlyOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(FastlyOpenApiHttpClient) + ":";
+    private readonly string _cacheKey = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://api.fastly.com/";
+    private static readonly Uri _prodBaseAddress = new("https://api.fastly.com/");
 
     public FastlyOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,16 +33,17 @@ public sealed class FastlyOpenApiHttpClient : IFastlyOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Fastly:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Fastly:ApiKey");
-            string authHeaderName = state.config["Fastly:AuthHeaderName"] ?? "Fastly-Key";
-            string authHeaderValueTemplate = state.config["Fastly:AuthHeaderValueTemplate"] ?? "{token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Fastly:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("Fastly:ApiKey");
+            string authHeaderName = config["Fastly:AuthHeaderName"] ?? "Fastly-Key";
+            string? template = config["Fastly:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
